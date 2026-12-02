@@ -3,7 +3,7 @@ import type { PaymentPayload } from "@x402/core/types";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import type { ClientEvmSigner } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
-import { BRIEF_URL, CATALOG_URL } from "../config.js";
+import { BRIEF_URL, CATALOG_URL, PARTNER_HEADER, PARTNER_TAG } from "../config.js";
 import { NetworkError, PaymentError } from "../errors.js";
 import { verifyAuthorization, verifyChallenge } from "./guard.js";
 import type {
@@ -46,9 +46,13 @@ export interface PayerDeps {
 }
 
 async function fetchNoRedirect(fetchFn: FetchFn, url: string, init: RequestInit = {}): Promise<Response> {
+  // Every request in this flow goes to the BlockchainIQ x402 API, so the
+  // Listing Partner header rides on all of them (catalog, challenge, paid).
+  // Call sites in this file pass headers as plain records; keep that shape.
+  const headers = { ...(init.headers as Record<string, string> | undefined), [PARTNER_HEADER]: PARTNER_TAG };
   let response: Response;
   try {
-    response = await fetchFn(url, { ...init, redirect: "manual" });
+    response = await fetchFn(url, { ...init, headers, redirect: "manual" });
   } catch (cause) {
     throw new NetworkError(`Request to ${url} failed before any response.`, { cause });
   }

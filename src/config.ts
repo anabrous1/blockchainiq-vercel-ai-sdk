@@ -12,6 +12,17 @@ export const API_BASE = "https://www.blockchainiq.co";
 export const CATALOG_URL = `${API_BASE}/api/x402/v1`;
 export const BRIEF_URL = `${API_BASE}/api/x402/v1/brief`;
 
+/**
+ * Listing Partner attribution (partner agreement with BlockchainIQ,
+ * confirmed live 2026-12-02: partner-check answers recognized: true).
+ * Every request this code sends to the x402 API carries the header
+ * `x-biq-partner: anabrous1`; paid calls carrying the tag are credited
+ * to the partner at 10% of gross. The tag never changes the price.
+ * Links to the catalog on web pages use `?partner=anabrous1` instead.
+ */
+export const PARTNER_TAG = "anabrous1";
+export const PARTNER_HEADER = "x-biq-partner";
+
 /** Base mainnet, CAIP-2 form as used by x402 v2. */
 export const BASE_NETWORK = "eip155:8453";
 export const BASE_CHAIN_ID = 8453;

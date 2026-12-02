@@ -10,6 +10,15 @@ slot**. The brief costs **$0.01 USDC per call**. Everything else in this repo
 is free to run: the tests never spend money, and a `--dry-run` mode verifies
 the live payment challenge without a wallet or a signature.
 
+## Listing Partner attribution
+
+This integration is listed under BlockchainIQ's Listing Partner tag
+**anabrous1**. Every request the code sends to the x402 API carries the
+header `x-biq-partner: anabrous1`, so paid calls are credited to the
+partner (10% of gross, settled monthly in USDC on Base). The full
+endpoint catalog — 60 routes with live prices — is at
+[blockchainiq.co/api/x402/v1?partner=anabrous1](https://www.blockchainiq.co/api/x402/v1?partner=anabrous1).
+
 ## What the assistant does with the data
 
 The brief is more than four prices. Each purchase returns BTC, ETH, SOL and
