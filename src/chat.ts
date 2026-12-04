@@ -3,11 +3,12 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { generateText, isStepCount, type ModelMessage } from "ai";
-import { BRIEF_PRICE_ATOMIC, loadConfig } from "./config.js";
+import { BRIEF_PRICE_ATOMIC, ORACLE_PRICE_ATOMIC, loadConfig } from "./config.js";
 import { GuardError, PaymentError } from "./errors.js";
 import { CostLedger } from "./ledger.js";
 import { createMarketBriefTool } from "./tools/market-brief.js";
-import { createBriefBuyer, inspectBriefChallenge } from "./x402/pay.js";
+import { createSignedPriceTool } from "./tools/signed-price.js";
+import { createBriefBuyer, createSignedPriceBuyer, inspectBriefChallenge } from "./x402/pay.js";
 
 /**
  * Demo CLI: a market assistant whose facts come from a brief it buys, per
@@ -27,6 +28,9 @@ const SYSTEM_PROMPT = [
   "crypto market conditions, you buy a fresh market brief with the get_market_brief tool. The brief",
   "costs $0.01 per call, paid in USDC on Base through x402, so call the tool at most once per user",
   "question, and only when the question actually needs current market data.",
+  "You also have get_signed_price ($0.03 per call): a BlockchainIQ Signed Oracle report for cbBTC",
+  "or WETH that a smart contract can verify on Base. Call it when the user needs a verifiable,",
+  "contract-grade price, and relay its priceUsd, observedAt/expiresAt window and signer exactly.",
   "",
   "Rules:",
   "- Ground every market claim in the brief you received: cite the actual prices, 24h/7d/30d moves,",
@@ -72,6 +76,15 @@ async function main(): Promise<void> {
 
   const config = loadConfig();
   const buyer = createBriefBuyer(config.privateKey, config.maxPaymentAtomic);
+  // A user-set MAX_PAYMENT_ATOMIC is a hard cap on every tool. When it is
+  // not set, each buyer defaults to its own catalog price — the brief buyer
+  // above got the $0.01 default from loadConfig, so the oracle buyer gets
+  // its $0.03 here. Either way the guard anchors every challenge to the
+  // live catalog price exactly; the cap can only ever refuse, never raise.
+  const priceCap = process.env.MAX_PAYMENT_ATOMIC?.trim()
+    ? config.maxPaymentAtomic
+    : ORACLE_PRICE_ATOMIC;
+  const priceBuyer = createSignedPriceBuyer(config.privateKey, priceCap);
   const ledger = new CostLedger();
   const provider = createOpenAICompatible({
     name: "llm",
@@ -79,9 +92,14 @@ async function main(): Promise<void> {
     apiKey: config.llmApiKey,
   });
   const model = provider.chatModel(config.llmModel);
-  const tools = { get_market_brief: createMarketBriefTool({ buy: buyer.buy, ledger }) };
+  const tools = {
+    get_market_brief: createMarketBriefTool({ buy: buyer.buy, ledger }),
+    get_signed_price: createSignedPriceTool({ buy: priceBuyer.buy, ledger }),
+  };
 
-  console.log(`Payer wallet: ${buyer.address} (Base) — each brief costs $0.01 USDC.`);
+  console.log(
+    `Payer wallet: ${buyer.address} (Base) — briefs cost $0.01 USDC, signed oracle prices $0.03.`,
+  );
   console.log(`Model: ${config.llmModel} via ${config.llmBaseUrl}`);
 
   const messages: ModelMessage[] = [];

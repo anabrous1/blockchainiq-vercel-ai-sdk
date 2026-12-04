@@ -3,9 +3,16 @@ import type { PaymentPayload } from "@x402/core/types";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import type { ClientEvmSigner } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
-import { BRIEF_URL, CATALOG_URL, PARTNER_HEADER, PARTNER_TAG } from "../config.js";
+import {
+  BRIEF_URL,
+  CATALOG_URL,
+  PARTNER_HEADER,
+  PARTNER_TAG,
+  oraclePriceUrl,
+  type OracleSymbol,
+} from "../config.js";
 import { NetworkError, PaymentError } from "../errors.js";
-import { verifyAuthorization, verifyChallenge } from "./guard.js";
+import { findCatalogEntry, verifyAuthorization, verifyChallenge } from "./guard.js";
 import type {
   BriefPurchase,
   Catalog,
@@ -13,6 +20,8 @@ import type {
   PaymentRequired,
   PaymentRequirements,
   Settlement,
+  SignedPrice,
+  SignedPricePurchase,
 } from "./types.js";
 
 /**
@@ -259,6 +268,146 @@ export function createBriefBuyer(privateKey: `0x${string}`, maxAmountAtomic: big
   const createPayload = createProductionPayloadCreator(privateKey, approved);
   return {
     buy: () => buyBrief({ maxAmountAtomic, createPayload }),
+    address: privateKeyToAccount(privateKey).address,
+  };
+}
+
+/**
+ * The same buying flow for one BIQ Signed Oracle price ($0.03):
+ *
+ *   GET catalog ──► GET /oracle/price/{symbol} (unpaid) ──► 402 challenge
+ *        │                                                       │
+ *        └────────► payment guard (layer 1) ◄────────────────────┘
+ *                             │ approved requirements only
+ *              sign ONE EIP-3009 authorization (guard layer 2 at signing)
+ *                             │
+ *              GET /oracle/price/{symbol} + PAYMENT-SIGNATURE ──► 200
+ *
+ * The guard anchors the challenge to the catalog's templated oracle entry
+ * (`/api/x402/v1/oracle/price/{symbol}`, $0.03) — the challenge amount must
+ * equal that listed price exactly, so the $0.03 ceiling is the catalog's
+ * own price, not a number this file merely hopes for. The signed payload
+ * is returned exactly as the API sent it; verification of the report is
+ * the verifier contract's job on-chain, not this client's.
+ */
+
+/** Probe one oracle price resource and return its decoded 402 challenge. No payment. */
+export async function fetchSignedPriceChallenge(
+  fetchFn: FetchFn = fetch,
+  symbol: OracleSymbol,
+): Promise<{ paymentRequired: PaymentRequired; catalog: Catalog }> {
+  const url = oraclePriceUrl(symbol);
+  const catalog = await fetchCatalog(fetchFn);
+  const response = await fetchNoRedirect(fetchFn, url);
+  if (response.status === 200) {
+    throw new PaymentError(
+      "The signed price endpoint answered 200 without demanding payment. No paid call was made, " +
+        "so there is nothing to submit as a paid-call entry.",
+    );
+  }
+  if (response.status !== 402) {
+    throw new NetworkError(`Expected HTTP 402 from ${url}, got ${response.status}.`);
+  }
+  const header = response.headers.get("payment-required");
+  if (header) return { paymentRequired: decodeChallengeHeader(header), catalog };
+  // Fallback: some servers put the challenge in the JSON body instead.
+  const body = (await response.json().catch(() => null)) as PaymentRequired | null;
+  if (body && Array.isArray(body.accepts)) return { paymentRequired: body, catalog };
+  throw new NetworkError("HTTP 402 response carried no decodable PAYMENT-REQUIRED challenge.");
+}
+
+/** Guard layer 1 only — verifies a live oracle challenge end to end, signs nothing. */
+export async function inspectSignedPriceChallenge(
+  deps: { fetchFn?: FetchFn; maxAmountAtomic: bigint },
+  symbol: OracleSymbol,
+): Promise<InspectedChallenge> {
+  const { paymentRequired, catalog } = await fetchSignedPriceChallenge(deps.fetchFn ?? fetch, symbol);
+  const requirements = verifyChallenge({
+    paymentRequired,
+    resourceUrl: oraclePriceUrl(symbol),
+    catalog,
+    maxAmountAtomic: deps.maxAmountAtomic,
+  });
+  const listed = findCatalogEntry(catalog, new URL(oraclePriceUrl(symbol)).pathname);
+  return { requirements, catalogPrice: listed?.price ?? "unknown" };
+}
+
+function parseSignedPriceBody(body: unknown, symbol: OracleSymbol): SignedPrice {
+  const data = (body as { data?: unknown })?.data as SignedPrice | undefined;
+  const report = data?.report as SignedPrice["report"] | undefined;
+  if (
+    !data ||
+    typeof data.priceUsd !== "string" ||
+    typeof data.signature !== "string" ||
+    !report ||
+    typeof report.value !== "string" ||
+    typeof report.decimals !== "number"
+  ) {
+    throw new PaymentError("Paid call returned 200 but the body is not a signed price report.", true);
+  }
+  if (data.symbol !== symbol) {
+    throw new PaymentError(
+      `Paid call returned a signed price for ${data.symbol ?? "<none>"}, not the requested ${symbol}.`,
+      true,
+    );
+  }
+  return data;
+}
+
+/** Buy one signed oracle price. Creates exactly one payment authorization. */
+export async function buySignedPrice(deps: PayerDeps, symbol: OracleSymbol): Promise<SignedPricePurchase> {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const url = oraclePriceUrl(symbol);
+
+  const { paymentRequired, catalog } = await fetchSignedPriceChallenge(fetchFn, symbol);
+  const approved = verifyChallenge({
+    paymentRequired,
+    resourceUrl: url,
+    catalog,
+    maxAmountAtomic: deps.maxAmountAtomic,
+  });
+
+  // The single authorization for this purchase is created here — after the
+  // guard, never before, and never again in this call.
+  const payload = await deps.createPayload(paymentRequired, approved);
+  const signatureHeader = encodePaymentSignatureHeader(payload);
+
+  const paid = await fetchNoRedirect(fetchFn, url, {
+    headers: { "PAYMENT-SIGNATURE": signatureHeader },
+  }).catch((cause: unknown) => {
+    if (cause instanceof NetworkError) {
+      throw new PaymentError(
+        `The paid request failed after the authorization was signed (${cause.message}). ` +
+          `The authorization may still settle — check the wallet before doing anything else. ` +
+          `This code will not sign a second one.`,
+        true,
+      );
+    }
+    throw cause;
+  });
+  if (!paid.ok) {
+    throw new PaymentError(
+      `Paid request was answered with HTTP ${paid.status} after the authorization was signed. ` +
+        `Not retrying: check the settlement status from the wallet side first.`,
+      true,
+    );
+  }
+
+  const price = parseSignedPriceBody(await paid.json(), symbol);
+  return {
+    price,
+    settlement: parseSettlement(paid),
+    amountAtomic: BigInt(approved.amount),
+    payTo: approved.payTo,
+  };
+}
+
+/** Convenience wrapper used by the CLI: one wallet, repeatable purchases. */
+export function createSignedPriceBuyer(privateKey: `0x${string}`, maxAmountAtomic: bigint) {
+  const approved: { current: PaymentRequirements | null } = { current: null };
+  const createPayload = createProductionPayloadCreator(privateKey, approved);
+  return {
+    buy: (symbol: OracleSymbol) => buySignedPrice({ maxAmountAtomic, createPayload }, symbol),
     address: privateKeyToAccount(privateKey).address,
   };
 }

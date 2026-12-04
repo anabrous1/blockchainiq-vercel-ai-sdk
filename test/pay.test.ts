@@ -1,11 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
 import { encodePaymentResponseHeader } from "@x402/core/http";
 import type { PaymentPayload } from "@x402/core/types";
-import { BRIEF_URL, CATALOG_URL } from "../src/config.js";
+import { BRIEF_URL, CATALOG_URL, oraclePriceUrl } from "../src/config.js";
 import { GuardError, NetworkError, PaymentError } from "../src/errors.js";
-import { buyBrief, inspectBriefChallenge, type FetchFn } from "../src/x402/pay.js";
+import {
+  buyBrief,
+  buySignedPrice,
+  inspectBriefChallenge,
+  inspectSignedPriceChallenge,
+  type FetchFn,
+} from "../src/x402/pay.js";
 import type { PaymentRequired } from "../src/x402/types.js";
-import { briefResponseBody, validCatalog, validChallenge } from "./fixtures.js";
+import {
+  briefResponseBody,
+  signedPriceResponseBody,
+  validCatalog,
+  validChallenge,
+  validOracleCatalog,
+  validOracleChallenge,
+} from "./fixtures.js";
 
 /**
  * Every fetch and every payload creation in this suite is a mock.
@@ -146,6 +159,104 @@ describe("inspectBriefChallenge (dry run)", () => {
     });
     expect(catalogPrice).toBe("$0.01");
     expect(requirements.amount).toBe("10000");
+    expect(requirements.network).toBe("eip155:8453");
+  });
+});
+
+const ORACLE_URL = oraclePriceUrl("cbBTC");
+
+interface OracleMockOptions {
+  challenge?: PaymentRequired;
+  paidStatus?: number;
+  probeStatus?: number;
+}
+
+function mockOracleFetch(options: OracleMockOptions = {}): { fetchFn: FetchFn; calls: string[] } {
+  const calls: string[] = [];
+  const fetchFn = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    const isPaid = Boolean((init?.headers as Record<string, string> | undefined)?.["PAYMENT-SIGNATURE"]);
+    calls.push(`${url}${isPaid ? " (paid)" : ""}`);
+    if (url === CATALOG_URL) return Response.json(validOracleCatalog);
+    if (url === ORACLE_URL) {
+      if (isPaid) {
+        const status = options.paidStatus ?? 200;
+        if (status !== 200) return new Response(" facilitator error ", { status });
+        return new Response(JSON.stringify(signedPriceResponseBody), {
+          status: 200,
+          headers: { "content-type": "application/json", "PAYMENT-RESPONSE": settlementHeader },
+        });
+      }
+      const status = options.probeStatus ?? 402;
+      if (status === 200) return Response.json(signedPriceResponseBody);
+      return new Response(JSON.stringify({ error: "Payment required" }), {
+        status,
+        headers: { "PAYMENT-REQUIRED": challengeHeader(options.challenge ?? validOracleChallenge) },
+      });
+    }
+    throw new Error(`Unexpected URL in mock fetch: ${url}`);
+  }) as unknown as FetchFn;
+  return { fetchFn, calls };
+}
+
+describe("buySignedPrice (mocked end to end)", () => {
+  it("buys the signed price: guard passes, exactly one payload is created, payload returned as sent", async () => {
+    const { fetchFn, calls } = mockOracleFetch();
+    const createPayload = mockCreatePayload();
+    const purchase = await buySignedPrice({ fetchFn, maxAmountAtomic: 30_000n, createPayload }, "cbBTC");
+
+    expect(purchase.price.symbol).toBe("cbBTC");
+    expect(purchase.price.priceUsd).toBe("61970.908395");
+    expect(purchase.price.report.value).toBe("6197090839500");
+    expect(purchase.price.signature).toBe("0x" + "ab".repeat(65));
+    expect(purchase.amountAtomic).toBe(30_000n);
+    expect(purchase.settlement?.transaction).toBe("0x" + "cd".repeat(32));
+    expect(createPayload).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([CATALOG_URL, ORACLE_URL, `${ORACLE_URL} (paid)`]);
+  });
+
+  it("stops at the guard and never creates a payload when the oracle challenge is inflated", async () => {
+    const inflated = JSON.parse(JSON.stringify(validOracleChallenge)) as PaymentRequired;
+    inflated.accepts[0].amount = "30001";
+    const { fetchFn } = mockOracleFetch({ challenge: inflated });
+    const createPayload = mockCreatePayload();
+    await expect(
+      buySignedPrice({ fetchFn, maxAmountAtomic: 30_000n, createPayload }, "cbBTC"),
+    ).rejects.toBeInstanceOf(GuardError);
+    expect(createPayload).not.toHaveBeenCalled();
+  });
+
+  it("never signs a second time when the paid oracle request fails after signing", async () => {
+    const { fetchFn } = mockOracleFetch({ paidStatus: 500 });
+    const createPayload = mockCreatePayload();
+    const error = await buySignedPrice(
+      { fetchFn, maxAmountAtomic: 30_000n, createPayload },
+      "cbBTC",
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PaymentError);
+    expect((error as PaymentError).authorizationSent).toBe(true);
+    expect(createPayload).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to treat a free 200 answer as a paid call", async () => {
+    const { fetchFn } = mockOracleFetch({ probeStatus: 200 });
+    const createPayload = mockCreatePayload();
+    await expect(
+      buySignedPrice({ fetchFn, maxAmountAtomic: 30_000n, createPayload }, "cbBTC"),
+    ).rejects.toBeInstanceOf(PaymentError);
+    expect(createPayload).not.toHaveBeenCalled();
+  });
+});
+
+describe("inspectSignedPriceChallenge (dry run)", () => {
+  it("verifies the live-shaped oracle challenge and reports the approved terms", async () => {
+    const { fetchFn } = mockOracleFetch();
+    const { requirements, catalogPrice } = await inspectSignedPriceChallenge(
+      { fetchFn, maxAmountAtomic: 30_000n },
+      "cbBTC",
+    );
+    expect(catalogPrice).toBe("$0.03");
+    expect(requirements.amount).toBe("30000");
     expect(requirements.network).toBe("eip155:8453");
   });
 });

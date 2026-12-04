@@ -69,6 +69,54 @@ export interface BriefPurchase {
   payTo: string;
 }
 
+/**
+ * One BIQ Signed Oracle report, as documented in the catalog's `returns`
+ * field for `oracle-price` (and the example output carried in the live 402
+ * challenge, probed 2026-12-05). `value` is `priceUsd` scaled by
+ * 10^decimals; `value`, `observedAt` and `expiresAt` are decimal strings.
+ * The `report` + `signature` pair is what a contract checks on-chain with
+ * `BIQVerifier.verify(report, signature)` at `verifier`.
+ */
+export interface SignedPriceReport {
+  feedId: string;
+  value: string;
+  decimals: number;
+  observedAt: string;
+  expiresAt: string;
+  metaHash: string;
+}
+
+export interface SignedPrice {
+  feed: string;
+  symbol: string;
+  priceUsd: string;
+  network: string;
+  chainId: number;
+  /** BIQVerifier contract address on the named network. */
+  verifier: string;
+  /** ECDSA signer of the report. */
+  signer: string;
+  report: SignedPriceReport;
+  /** 65-byte ECDSA signature over the report. */
+  signature: string;
+  meta?: string;
+  check?: { decision: string; concerns: string[]; review: unknown };
+  howToVerify?: string;
+  digest?: string;
+  /** Post-quantum co-signatures (ML-DSA-65, SLH-DSA-SHA2-128f) over `digest`. */
+  pq?: unknown;
+}
+
+/** What one successful purchase of a signed oracle price returns. */
+export interface SignedPricePurchase {
+  /** The signed price payload (`data` member of the API response), as sent. */
+  price: SignedPrice;
+  settlement: Settlement | null;
+  /** Atomic USDC actually authorized for this call. */
+  amountAtomic: bigint;
+  payTo: string;
+}
+
 export interface BriefCoin {
   coinId: string;
   symbol: string;

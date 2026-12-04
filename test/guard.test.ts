@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BRIEF_URL, EXPECTED_PAYTO, USDC_BASE } from "../src/config.js";
+import { BRIEF_URL, EXPECTED_PAYTO, USDC_BASE, oraclePriceUrl } from "../src/config.js";
 import { GuardError } from "../src/errors.js";
 import {
   priceToAtomic,
@@ -8,7 +8,7 @@ import {
   type AuthorizationToVerify,
 } from "../src/x402/guard.js";
 import type { PaymentRequired } from "../src/x402/types.js";
-import { validCatalog, validChallenge } from "./fixtures.js";
+import { validCatalog, validChallenge, validOracleCatalog, validOracleChallenge } from "./fixtures.js";
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -112,6 +112,88 @@ describe("verifyChallenge", () => {
     const c = clone(validChallenge);
     (c.accepts[0].extra as Record<string, unknown>).name = "USD Coin Clone";
     expect(() => verify(c)).toThrow(/EIP-712 domain/i);
+  });
+});
+
+describe("verifyChallenge (signed oracle price)", () => {
+  const ORACLE_URL = oraclePriceUrl("cbBTC");
+
+  function verifyOracle(
+    challenge: PaymentRequired,
+    catalog = validOracleCatalog,
+    cap = 30_000n,
+    resourceUrl: string = ORACLE_URL,
+  ) {
+    return verifyChallenge({ paymentRequired: challenge, resourceUrl, catalog, maxAmountAtomic: cap });
+  }
+
+  it("approves the probed live-shaped challenge at exactly 30000", () => {
+    const approved = verifyOracle(validOracleChallenge);
+    expect(approved.network).toBe("eip155:8453");
+    expect(approved.amount).toBe("30000");
+    expect(approved.payTo).toBe(EXPECTED_PAYTO);
+    expect(approved.asset).toBe(USDC_BASE);
+  });
+
+  it("approves the WETH resource through the same catalog template", () => {
+    const c = clone(validOracleChallenge);
+    c.resource.url = oraclePriceUrl("WETH");
+    const approved = verifyOracle(c, validOracleCatalog, 30_000n, oraclePriceUrl("WETH"));
+    expect(approved.amount).toBe("30000");
+  });
+
+  it("refuses an oracle amount of 30001, one atomic unit above the price", () => {
+    const c = clone(validOracleChallenge);
+    c.accepts[0].amount = "30001";
+    expect(() => verifyOracle(c)).toThrow(/above the cap/i);
+  });
+
+  it("refuses an oracle amount that disagrees with the catalog price", () => {
+    const c = clone(validOracleChallenge);
+    c.accepts[0].amount = "29000";
+    // Cap raised so only the catalog-price anchor can refuse this.
+    expect(() => verifyOracle(c, validOracleCatalog, 40_000n)).toThrow(/does not match the catalog price/i);
+  });
+
+  it("refuses when the catalog price for the oracle rose above the cap", () => {
+    const catalog = clone(validOracleCatalog);
+    catalog.data[1].price = "$0.05";
+    expect(() => verifyOracle(validOracleChallenge, catalog)).toThrow(/above the cap/i);
+  });
+
+  it("refuses a challenge that names the brief resource instead of the oracle", () => {
+    const c = clone(validOracleChallenge);
+    c.resource.url = BRIEF_URL;
+    expect(() => verifyOracle(c)).toThrow(/resource mismatch/i);
+  });
+
+  it("refuses the oracle challenge when verifying for the brief resource", () => {
+    expect(() =>
+      verifyChallenge({
+        paymentRequired: validOracleChallenge,
+        resourceUrl: BRIEF_URL,
+        catalog: validOracleCatalog,
+        maxAmountAtomic: 30_000n,
+      }),
+    ).toThrow(/resource mismatch/i);
+  });
+
+  it("refuses an oracle challenge for the other symbol's URL", () => {
+    expect(() => verifyOracle(validOracleChallenge, validOracleCatalog, 30_000n, oraclePriceUrl("WETH"))).toThrow(
+      /resource mismatch/i,
+    );
+  });
+
+  it("refuses an oracle challenge payTo that differs from the catalog recipient", () => {
+    const c = clone(validOracleChallenge);
+    c.accepts[0].payTo = "0x000000000000000000000000000000000000dEaD";
+    expect(() => verifyOracle(c)).toThrow(/does not match the catalog recipient/i);
+  });
+
+  it("refuses when the oracle entry vanished from the catalog", () => {
+    const catalog = clone(validOracleCatalog);
+    catalog.data = catalog.data.filter((d) => d.id !== "oracle-price");
+    expect(() => verifyOracle(validOracleChallenge, catalog)).toThrow(/not listed in the catalog/i);
   });
 });
 

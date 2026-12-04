@@ -39,6 +39,30 @@ export function priceToAtomic(price: string): bigint {
   return dollars * 1_000_000n + cents;
 }
 
+/**
+ * Find the catalog entry for a concrete resource path. Catalog paths may be
+ * templates with `{param}` segments — the signed oracle is listed as
+ * `/api/x402/v1/oracle/price/{symbol}` — so an exact match wins first, and a
+ * template matches when the segment count and every literal segment agree
+ * and each `{param}` lines up with one concrete segment. This is the only
+ * generalization the oracle needed: the resource URL and the amount cap
+ * were already parameters of `verifyChallenge`.
+ */
+export function findCatalogEntry(catalog: Catalog, path: string, method = "GET") {
+  const entries = catalog.data ?? [];
+  const exact = entries.find((d) => d.path === path && d.method === method);
+  if (exact) return exact;
+  const segments = path.split("/");
+  return entries.find((d) => {
+    if (d.method !== method) return false;
+    const template = d.path.split("/");
+    return (
+      template.length === segments.length &&
+      template.every((seg, i) => (seg.startsWith("{") && seg.endsWith("}")) || seg === segments[i])
+    );
+  });
+}
+
 export interface VerifyChallengeInput {
   paymentRequired: PaymentRequired;
   /** The exact URL we asked for. The challenge must name this resource. */
@@ -81,7 +105,7 @@ export function verifyChallenge(input: VerifyChallengeInput): PaymentRequirement
   // The catalog's own listed price for this resource must fit the cap too —
   // a challenge that agrees with a suddenly inflated catalog price still stops.
   const path = new URL(resourceUrl).pathname;
-  const listed = catalog.data?.find((d) => d.path === path && d.method === "GET");
+  const listed = findCatalogEntry(catalog, path);
   if (!listed) throw new GuardError(`Resource ${path} is not listed in the catalog.`);
   const listedAtomic = priceToAtomic(listed.price);
   if (listedAtomic > maxAmountAtomic) {

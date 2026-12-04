@@ -13,6 +13,26 @@ export const CATALOG_URL = `${API_BASE}/api/x402/v1`;
 export const BRIEF_URL = `${API_BASE}/api/x402/v1/brief`;
 
 /**
+ * The BIQ Signed Oracle price resource. The catalog lists it under the
+ * templated path `/api/x402/v1/oracle/price/{symbol}` at $0.03; the unpaid
+ * probe on 2026-12-05 confirmed the concrete challenge for cbBTC (Base
+ * accept: amount "30000", the catalog payTo, USDC, 300s window).
+ */
+export const ORACLE_SYMBOLS = ["cbBTC", "WETH"] as const;
+export type OracleSymbol = (typeof ORACLE_SYMBOLS)[number];
+export const oraclePriceUrl = (symbol: OracleSymbol): string =>
+  `${API_BASE}/api/x402/v1/oracle/price/${symbol}`;
+
+/**
+ * The BIQVerifier contract on Base mainnet. Signed oracle reports are
+ * verified on-chain against it (`BIQVerifier.verify(report, signature)`);
+ * this SDK returns the report + signature untouched and does not attempt
+ * off-chain verification (the report's EIP-712 domain is the verifier's
+ * own business, not something to re-implement from a JSON example).
+ */
+export const ORACLE_VERIFIER_BASE = "0x1ab62916a7978d7d700930bc9176533ce16bd330" as const;
+
+/**
  * Listing Partner attribution (partner agreement with BlockchainIQ,
  * confirmed live 2026-12-02: partner-check answers recognized: true).
  * Every request this code sends to the x402 API carries the header
@@ -35,6 +55,9 @@ export const EXPECTED_PAYTO = "0x617dA9383fbA67e86137BC4924b8b7E400fB7C9e" as co
 
 /** The brief costs $0.01 = 10_000 USDC atomic units. This is also the default cap. */
 export const BRIEF_PRICE_ATOMIC = 10_000n;
+
+/** A signed oracle price costs $0.03 = 30_000 USDC atomic units. */
+export const ORACLE_PRICE_ATOMIC = 30_000n;
 
 /** EIP-712 domain fields of USDC on Base, as advertised in the 402 challenge. */
 export const USDC_EIP712_NAME = "USD Coin";

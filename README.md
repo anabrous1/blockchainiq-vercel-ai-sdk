@@ -6,9 +6,11 @@ market brief — through the x402 protocol on Base, behind a payment guard that
 verifies every term of the payment before anything is signed.
 
 Built for the BlockchainIQ *Happy Holidays* build contest, **Vercel AI SDK
-slot**. The brief costs **$0.01 USDC per call**. Everything else in this repo
-is free to run: the tests never spend money, and a `--dry-run` mode verifies
-the live payment challenge without a wallet or a signature.
+slot**. The brief costs **$0.01 USDC per call**; the second tool,
+`get_signed_price`, buys a BIQ Signed Oracle price report for **$0.03 USDC
+per call**. Everything else in this repo is free to run: the tests never
+spend money, and a `--dry-run` mode verifies the live payment challenge
+without a wallet or a signature.
 
 ## Listing Partner attribution
 
@@ -40,6 +42,53 @@ price list. After every answer, the program itself (not the model) prints a
 **session cost ledger**: total spent, per-call amounts, and a Basescan link
 for each settlement, so the spend is always accounted for outside the model's
 narration.
+
+## The second tool: `get_signed_price` (BIQ Signed Oracle)
+
+The brief is market color; the Signed Oracle is a price a contract can rely
+on. `get_signed_price` buys one oracle price report for **cbBTC** or
+**WETH** — **$0.03 USDC per call**, through the same guarded x402 flow, the
+same one-authorization-no-retry rule, and the same session ledger:
+
+```ts
+import { createSignedPriceTool } from "./src/tools/signed-price.js";
+import { createSignedPriceBuyer } from "./src/x402/pay.js";
+import { CostLedger } from "./src/ledger.js";
+
+const priceBuyer = createSignedPriceBuyer(privateKey, 30_000n); // cap: $0.03
+const tools = {
+  get_signed_price: createSignedPriceTool({ buy: priceBuyer.buy, ledger: new CostLedger() }),
+};
+
+// The model calls it with { symbol: "cbBTC" } or { symbol: "WETH" } and gets
+// back the signed payload exactly as issued, plus the payment receipt:
+// {
+//   price: {
+//     feed: "BIQ_PRICE_BASE:cbBTC/USD", symbol: "cbBTC", priceUsd: "…",
+//     report: { feedId, value, decimals, observedAt, expiresAt, metaHash },
+//     signer, verifier, signature, pq: { … }, // + meta / check / howToVerify
+//   },
+//   payment: { amountUsd: "0.03", payTo, settlementTx, basescan },
+// }
+```
+
+The guard treats the oracle exactly like the brief, with one wrinkle: the
+catalog lists this resource under the templated path
+`/api/x402/v1/oracle/price/{symbol}`, so the guard resolves the concrete
+URL (`…/price/cbBTC`) against that template and anchors the challenge to
+the template's listed price — the amount signed is the catalog's $0.03,
+never a number the challenge alone proposes.
+
+**Verification is on-chain, by design.** Responses carry the oracle's
+signature fields — the `report` struct, its ECDSA `signature`, and the
+post-quantum co-signatures in `pq` — for verification against the
+BIQVerifier contract on Base
+(`0x1ab62916a7978d7d700930bc9176533ce16bd330`) via
+`BIQVerifier.verify(report, signature)`. This SDK returns the payload
+untouched and deliberately does not re-implement that verification
+off-chain; the signer's public keys and every signed report are free from
+the API (`/api/x402/v1/oracle/keys`, `/api/x402/v1/oracle/log/{day}`) for
+anyone who wants to check independently.
 
 ## How a paid call works
 
@@ -99,7 +148,7 @@ Then fill in `.env`:
 | `LLM_API_KEY` | API key for any OpenAI-compatible model endpoint. |
 | `LLM_BASE_URL` | Endpoint base URL. Default `https://api.openai.com/v1`. Free options: Groq (`https://api.groq.com/openai/v1`) or a local Ollama (`http://localhost:11434/v1`, key can be `ollama`). |
 | `LLM_MODEL` | Model id, e.g. `gpt-4o-mini`, `llama-3.3-70b-versatile`, `llama3.1`. |
-| `MAX_PAYMENT_ATOMIC` | Optional per-call hard cap in USDC atomic units. Default `10000` ($0.01). The guard refuses any challenge above it. |
+| `MAX_PAYMENT_ATOMIC` | Optional per-call hard cap in USDC atomic units, applied to **both** tools when set. Default `10000` ($0.01, the brief's price). The guard refuses any challenge above it. When it is not set, the signed-price buyer defaults to its own catalog price, `30000` ($0.03). |
 
 `.env` is git-ignored. There are no secrets anywhere in this repository.
 
@@ -155,19 +204,20 @@ answer.
 ## Tests
 
 ```bash
-npm test          # 31 tests, all offline, all payments mocked
+npm test          # 47 tests, all offline, all payments mocked
 npm run typecheck
 npm run check     # both
 ```
 
 The suite covers the guard (every refusal case: moved recipient, inflated
 price, lookalike token, wrong resource, over-long validity window, foreign
-EIP-712 domain, signing-time drift), the buying flow end to end with a mocked
-fetch and a mocked payload creator (including *"paid request failed after
-signing → exactly one payload was created, never two"*), the digest math, and
-the tool + ledger wiring. **No test can spend money**: the production payload
-creator is never imported by the tests, and there is no signer in the test
-process at all.
+EIP-712 domain, signing-time drift — for the brief *and* the signed oracle,
+including cross-resource challenges and the catalog's templated oracle
+path), the buying flows end to end with a mocked fetch and a mocked payload
+creator (including *"paid request failed after signing → exactly one payload
+was created, never two"*), the digest math, and the tool + ledger wiring.
+**No test can spend money**: the production payload creator is never imported
+by the tests, and there is no signer in the test process at all.
 
 ## Project structure
 
@@ -180,6 +230,7 @@ src/
   errors.ts                GuardError / PaymentError / NetworkError / ConfigError
   tools/
     market-brief.ts        the get_market_brief AI SDK tool
+    signed-price.ts        the get_signed_price AI SDK tool (BIQ Signed Oracle)
   x402/
     guard.ts               the payment guard (challenge + signing-time layers)
     pay.ts                 catalog → 402 → guard → sign once → paid request
@@ -189,10 +240,12 @@ test/                      vitest suites (fixtures mirror the live challenge)
 
 ## Safety notes
 
-- Fund the payer wallet with pocket change only. At the default cap, the
-  worst case per purchase is one cent.
+- Fund the payer wallet with pocket change only. At the default caps, the
+  worst case per purchase is one cent for a brief and three cents for a
+  signed oracle price.
 - The wallet needs **USDC on Base**; gas for settlement is handled by the
-  facilitator, so the $0.01 is the whole protocol cost of a call.
+  facilitator, so the $0.01 (or $0.03 for a signed price) is the whole
+  protocol cost of a call.
 - If the program ever prints `Payment refused by the guard`, the live terms
   changed — that is the guard doing its job. Read the message; it says which
   term moved.
