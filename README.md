@@ -197,6 +197,45 @@ test/                      vitest suites (fixtures mirror the live challenge)
   changed — that is the guard doing its job. Read the message; it says which
   term moved.
 
+## Partner listing — the full BlockchainIQ x402 catalogue
+
+This repo is maintained by **Anatha (anabrous1.ai)**, a BlockchainIQ Listing
+Partner. Every paid call that carries our partner tag earns a 10% revenue
+share, paid monthly in USDC on Base. The tag never changes the price: add
+`?partner=anabrous1` to the URL, or send the header
+`x-biq-partner: anabrous1`, on any call below. Verify the tag any time at
+`GET https://www.blockchainiq.co/api/x402/v1/partner-check?partner=anabrous1`.
+
+The free catalogue itself — every endpoint and price, live — is
+`GET https://www.blockchainiq.co/api/x402/v1`. Highlights:
+
+### BIQ Signed Oracle (live on Base mainnet)
+
+- **Signed price — $0.03:**
+  `GET https://www.blockchainiq.co/api/x402/v1/oracle/price/{symbol}?partner=anabrous1`
+  (`cbBTC` or `WETH`). Returns a BlockchainIQ-signed price report a smart
+  contract can verify on Base with the BIQ verifier contract
+  (`0x1ab62916a7978d7d700930bc9176533ce16bd330`); each report is also
+  co-signed with post-quantum signatures.
+- **Public keys — free:** `GET https://www.blockchainiq.co/api/x402/v1/oracle/keys`
+- **Daily signed log — free:** `GET https://www.blockchainiq.co/api/x402/v1/oracle/log/{YYYY-MM-DD}`
+- **For agents:** the `get_signed_value` tool on the BlockchainIQ MCP server
+  (`https://www.blockchainiq.co/api/mcp`), plus the npm packages
+  `blockchainiq-x402-agentkit` (Coinbase AgentKit) and `plugin-blockchainiq`
+  (ElizaOS).
+
+### Also in the catalogue (tagged calls earn the same 10%)
+
+Market brief ($0.01) · calendar of market-moving events ($0.03) · macro
+indicators ($0.05) · event risk ($0.05) · per-chain activity ($0.03) and all
+21 chains at once ($0.10) · stablecoin supply, events and history ($0.02) ·
+market cap ($0.02) · x402 market index ($0.02) · Cardano data from their own
+full node ($0.03–$99) · coin research briefs ($0.05) · reports and dispatches
+($0.02–$0.50) · network dashboards ($0.03–$0.50) · membership passes
+($25–$990). Free for everyone: the catalogue, a sample brief, the free
+dashboards, the oracle keys and daily signed log, and the report, research
+and dispatch indexes.
+
 ## License
 
 MIT — see `LICENSE`.
